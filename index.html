@@ -2255,7 +2255,7 @@ const CALCS = [
   },
   {
     id:'pituitary-combined', title:'下垂体前葉負荷（CRH・TRH・LHRH）',
-    desc:'CRH・TRH・LHRH負荷時の前値と頂値から各下垂体前葉系の反応をまとめます。ACTH―コルチゾール系はコルチゾール頂値18 μg/dLを参考に反応性を評価します。TSH・PRL・LH・FSHは年齢・性別・性腺状態・測定系による差が大きいため、増加率を表示し、固定カットオフでの自動診断は行いません。',
+    desc:'成人のCRH・TRH・LHRH負荷をホルモンごとに判定します。実施した系統だけ入力できます。前値・頂値のほか、施設の負荷後頂値下限（任意）を入力すると施設基準を優先します。国内診断基準が定性的な項目は、反応の有無と参考判定を示し、単独で機能低下症とは確定しません。頂値は原則として負荷後の最大値（0分を除く）です。',
     inputs:[
       {label:'ACTH 前値（CRH前）',unit:'pg/mL',ph:'20',optional:true},
       {label:'ACTH 頂値',unit:'pg/mL',ph:'50',optional:true},
@@ -2269,52 +2269,80 @@ const CALCS = [
       {label:'LH 頂値',unit:'mIU/mL',ph:'15',optional:true},
       {label:'FSH 前値（LHRH前）',unit:'mIU/mL',ph:'5',optional:true},
       {label:'FSH 頂値',unit:'mIU/mL',ph:'12',optional:true},
+      {label:'CRH：コルチゾール施設頂値下限（任意）',unit:'μg/dL',ph:'18',optional:true},
+      {label:'TRH：TSH施設頂値下限（任意）',unit:'μIU/mL',ph:'10',optional:true},
+      {label:'TRH：PRL施設頂値下限（任意）',unit:'ng/mL',ph:'25',optional:true},
+      {label:'LHRH：LH施設頂値下限（任意）',unit:'mIU/mL',ph:'30',optional:true},
+      {label:'LHRH：FSH施設頂値下限（任意）',unit:'mIU/mL',ph:'8',optional:true},
+      {label:'TRH：TSHの時系列反応（任意）',type:'select',options:[{value:'unknown',label:'不明／未評価'},{value:'usual',label:'通常の時間経過（30分頃頂値）'},{value:'delayed',label:'遅延・遷延反応あり（時系列で確認）'}]},
+      {label:'CRH負荷の目的',type:'select',options:[{value:'deficiency',label:'ACTH・副腎皮質機能低下の評価'},{value:'cushing',label:'ACTH依存性Cushing症候群の病型鑑別'}]},
     ],
     validate:(v)=>{
-      const pairs=[[0,1,'ACTH'],[2,3,'コルチゾール'],[4,5,'TSH'],[6,7,'PRL'],[8,9,'LH'],[10,11,'FSH']];
-      let complete=0;
-      for(const [a,b,n] of pairs){
-        const ha=!isNaN(v[a]), hb=!isNaN(v[b]);
-        if(ha!==hb) return `${n}は前値と頂値を両方入力してください。`;
-        if(ha){ if(v[a]<0 || v[b]<0) return `${n}は0以上の値を入力してください。`; complete++; }
-      }
-      if(complete===0) return '少なくとも1系統について前値と頂値を入力してください。';
+      if(v.slice(0,12).every(x=>isNaN(x))) return '少なくとも1項目の負荷試験結果を入力してください。';
+      if(v.slice(0,12).some(x=>!isNaN(x)&&x<0)) return 'ホルモン値は0以上で入力してください。';
+      if(v.slice(12,17).some(x=>!isNaN(x)&&x<=0)) return '施設基準は正の値を入力してください。';
+      if(currentInputMeta.slice(12,17).some(x=>x&&x.relation)) return '施設基準は不等号を付けずに入力してください。';
       return null;
     },
     compute:(v)=>{
-      const names=[['ACTH',0,1,'pg/mL'],['コルチゾール',2,3,'μg/dL'],['TSH',4,5,'μIU/mL'],['PRL',6,7,'ng/mL'],['LH',8,9,'mIU/mL'],['FSH',10,11,'mIU/mL']];
-      const sections=[];
-      const pct=(a,b)=>a===0?null:(b-a)/a*100;
-      const ratio=(a,b)=>a===0?null:b/a;
-      if(!isNaN(v[0])){
-        const r=ratio(v[0],v[1]), p=pct(v[0],v[1]);
-        const rr=[{label:'ACTH 前値',value:v[0],decimals:1,unit:'pg/mL'},{label:'ACTH 頂値',value:v[1],decimals:1,unit:'pg/mL'}];
-        if(r!==null) rr.push({label:'ACTH 頂値/前値',value:r,decimals:2,unit:'倍'});
-        sections.push({title:'CRH：ACTH反応',results:rr});
+      const defs=[['ACTH',0,1,'pg/mL'],['コルチゾール',2,3,'μg/dL'],['TSH',4,5,'μIU/mL'],['PRL',6,7,'ng/mL'],['LH',8,9,'mIU/mL'],['FSH',10,11,'mIU/mL']];
+      const sections=[], summary=[], statuses={}; let cls='ok';
+      function add(name,judge,rows,level='brd'){
+        statuses[name]=judge; summary.push({label:name,text:judge,wide:true});
+        sections.push({title:name+'：反応評価',results:[{label:'判定',text:judge,wide:true},...rows]});
+        if(level!=='ok') cls='brd';
       }
-      if(!isNaN(v[2])){
-        const r=ratio(v[2],v[3]);
-        sections.push({title:'CRH：コルチゾール反応',results:[
-          {label:'コルチゾール 前値',value:v[2],decimals:1,unit:'μg/dL'},
-          {label:'コルチゾール 頂値',value:v[3],decimals:1,unit:'μg/dL'},
-          {label:'参考判定',text:v[3]<18?'18未満：反応不良を疑う':'18以上：従来基準では反応あり',wide:true}
-        ]});
+      for(const [name,a,b,unit] of defs){
+        if(isNaN(v[a])&&isNaN(v[b])) continue;
+        const x=hv(v,a), y=hv(v,b), rows=[];
+        if(x) rows.push({label:'前値',text:hraw(v,a),unit});
+        if(y) rows.push({label:'負荷後頂値',text:hraw(v,b),unit});
+        const r=x&&y?hratio(y,x):null;
+        if(r) rows.push({label:'頂値 / 前値',text:hformat(r),unit:'倍'});
+        const rise=x&&y?hge(y,x,false):null;
+        if(x&&y) rows.push({label:'増加量',text:hformat(hdiff(y,x)),unit});
+        let judge='', level='brd';
+        if(name==='ACTH'){
+          const cut=v[18]==='cushing'?1.5:2;
+          rows.push({label:'参考基準',text:`頂値 / 前値 ≥ ${cut}倍`,wide:true});
+          const hit=r?hge(r,hpoint(cut)):null;
+          judge=hit===null?'判定保留：前値不足・測定限界または比算出不能':v[18]==='cushing'?(hit?'Cushing病を支持するACTH反応':'Cushing病の支持反応なし（除外不可）'):(hit?'ACTH増加反応あり（2倍以上）':'ACTH反応低下を疑う（2倍未満）');
+          if(hit===true) level='ok';
+        }else if(name==='コルチゾール'){
+          const cut=Number.isFinite(v[12])?v[12]:18;
+          rows.push({label:'使用基準',text:`頂値 ≥ ${cut} μg/dL（${Number.isFinite(v[12])?'施設基準':'従来の国内参考基準'}）`,wide:true});
+          const hit=y?hge(y,hpoint(cut)):null;
+          judge=hit===null?'判定保留：頂値不足または測定限界':hit?'頂値基準以上：反応あり':'頂値基準未満：副腎皮質反応不良を疑う';
+          if(hit===true)level='ok';
+          if(v[18]==='cushing') {judge='Cushing病の病型判定はACTH反応で評価（コルチゾール頂値は参考）';level='brd';}
+        }else{
+          const idx={TSH:13,PRL:14,LH:15,FSH:16}[name];
+          const facility=Number.isFinite(v[idx]);
+          const cut=facility?v[idx]:name==='TSH'?10:name==='LH'?30:null;
+          const hit=y&&cut!==null?hge(y,hpoint(cut)):null;
+          if(cut!==null)rows.push({label:'比較する頂値下限',text:`${cut} ${unit}（${facility?'施設基準':'旧RIA添付文書の30分参考値・頂値との比較は参考'}）`,wide:true});
+          if(name==='TSH'&&v[17]==='delayed')judge='遅延・遷延反応あり：視床下部性などを考慮';
+          else if(rise===false)judge='増加反応なし：低反応／無反応を疑う';
+          else if(hit===false)judge=facility?'施設頂値基準未満：低反応を疑う':'添付文書参考値未満：低反応の可能性（施設基準で確認）';
+          else if(hit===true&&rise===true){judge=facility?'増加反応あり・施設頂値基準以上':'増加反応あり・添付文書参考値以上（正常確定不可）';level='ok';}
+          else if(hit===true)judge='頂値基準以上：前値または測定限界のため増加反応は判定保留';
+          else if(cut!==null)judge='判定保留：頂値不足または測定限界が基準をまたぐ';
+          else if(rise===true)judge='増加反応あり：十分な反応かは施設基準で評価';
+          else judge='判定保留：前値・頂値不足または測定限界';
+          if(name==='TSH'&&v[17]==='unknown') rows.push({label:'時系列評価',text:'遅延・遷延は未評価',wide:true});
+        }
+        add(name,judge,rows,level);
       }
-      for(const [name,a,b,unit] of names.slice(2)){
-        if(isNaN(v[a])) continue;
-        const r=ratio(v[a],v[b]), p=pct(v[a],v[b]);
-        const res=[{label:`${name} 前値`,value:v[a],decimals:2,unit},{label:`${name} 頂値`,value:v[b],decimals:2,unit}];
-        if(r!==null) res.push({label:'頂値/前値',value:r,decimals:2,unit:'倍'});
-        if(p!==null) res.push({label:'増加率',value:p,decimals:0,unit:'%'});
-        sections.push({title:`${name==='TSH'||name==='PRL'?'TRH':'LHRH'}：${name}反応`,results:res});
+      const extra=[];
+      if(v[18]!=='cushing'&&statuses.ACTH&&statuses['コルチゾール']){
+        const a=hratio(hv(v,1),hv(v,0)), c=hv(v,3), cut=Number.isFinite(v[12])?v[12]:18;
+        const ar=a?hge(a,hpoint(2)):null, co=c?hge(c,hpoint(cut)):null;
+        if(co===false&&ar===false)extra.push('CRH総合：ACTH・コルチゾールとも反応低下。中枢性副腎不全（下垂体性など）を疑う。');
+        else if(co===false&&ar===true)extra.push('CRH総合：ACTH反応あり・コルチゾール低反応。原発性副腎不全、視床下部性／長期ACTH不足による副腎萎縮などを迅速ACTH・基礎値と鑑別。');
+        else if(co===true)extra.push('CRH総合：コルチゾール頂値基準を満たす。ただし中枢性副腎不全を単独で除外しない。');
+        else extra.push('CRH総合：測定限界または入力不足により判定保留。');
       }
-      let cls='ok', lines=[];
-      if(!isNaN(v[3]) && v[3]<18){ cls='brd'; lines.push('CRH負荷後コルチゾール頂値が18 μg/dL未満で、ACTH―副腎皮質系の反応不良が疑われます。'); }
-      else if(!isNaN(v[3])) lines.push('CRH負荷後コルチゾール頂値は18 μg/dL以上です。');
-      lines.push('TSH・LH・FSHには単一の固定カットオフを適用せず、基礎値、FT4、性ホルモン、年齢・性別・閉経/性腺状態、反応の遅延などと合わせて判定してください。');
-      if(!isNaN(v[6])) lines.push('PRL分泌低下症は、基礎PRL低値に加えてTRHに対する低反応〜無反応が参考になりますが、固定数値だけで確定しません。');
-      lines.push('下垂体腫瘍例へのTRH負荷では、まれに下垂体卒中が報告されており注意が必要です。');
-      return {sections,interpretation:{cls,html:`<strong>下垂体前葉負荷のまとめ</strong><br>${lines.join('<br>')}`}};
+      return {sections:[{title:'各ホルモンの判定一覧',results:summary},...sections],interpretation:{cls,html:'<strong>下垂体前葉負荷：各系統の反応判定</strong><br>'+extra.join('<br>')+'<br>国内指定難病78の基準はACTH・TSH・LH/FSH・PRLの低反応／無反応などを、基礎値・標的ホルモン・症状・除外条件と合わせて評価します。TSH・LHの旧RIA参考値は現行測定系の正常下限とは限りません。PRL・FSHは一律の数値閾値を設定せず、施設基準を入力すると低反応を判定します。FT4、性ホルモン、閉経・月経周期、年齢、薬剤、基礎PRL（反復）、採血時刻を考慮してください。TRHの遅延・遷延は前値と頂値だけでは判定できません。<br>出典：<a href="https://www.nanbyou.or.jp/entry/4018" target="_blank" rel="noopener">指定難病78（2024）・日本内分泌学会2023</a>、<a href="https://www.jstage.jst.go.jp/article/endocrine/91/Suppl.September/91_33/_article/-char/ja/" target="_blank" rel="noopener">副腎不全診療指針2015</a>、<a href="https://www.kegg.jp/medicus-bin/japic_med?japic_code=00070893" target="_blank" rel="noopener">TRH</a>・<a href="https://www.kegg.jp/medicus-bin/japic_med?japic_code=00070896" target="_blank" rel="noopener">LH-RH電子添文（参考値）</a>。'}};
     }
   },
   {
@@ -2345,16 +2373,18 @@ const CALCS = [
       {label:'コルチゾール 30分',unit:'μg/dL',ph:'15'},
       {label:'コルチゾール 60分',unit:'μg/dL',ph:'20'},
       {label:'ACTH 前値（任意）',unit:'pg/mL',ph:'15',optional:true},
+      {label:'コルチゾール施設頂値下限（任意）',unit:'μg/dL',ph:'18',optional:true},
     ],
     validate:(v)=>{
       if([v[0],v[1],v[2]].some(x=>isNaN(x))) return 'コルチゾール0・30・60分を入力してください。';
       if([v[0],v[1],v[2]].some(x=>x<0)) return 'コルチゾールは0以上で入力してください。';
       if(!isNaN(v[3]) && v[3]<0) return 'ACTHは0以上で入力してください。';
+      if(!isNaN(v[4])&&(v[4]<=0||getInputMeta(4).relation))return '施設頂値下限は不等号なしの正の数値で入力してください。';
       return null;
     },
     compute:(v)=>{
-      const peak=Math.max(v[0],v[1],v[2]); const times=[0,30,60]; const idx=[v[0],v[1],v[2]].indexOf(peak); const ok=peak>=18;
-      return {results:[{label:'コルチゾール頂値',value:peak,decimals:1,unit:'μg/dL'},{label:'頂値時点',text:`${times[idx]}分`},{label:'18 μg/dL基準',text:ok?'反応あり':'反応不良を疑う',wide:true}],interpretation:{cls:ok?'ok':'hi',html:`<strong>${ok?'✅ 従来基準では十分な反応':'🔴 副腎皮質反応不良を疑う'}</strong><br>コルチゾール頂値 ${peak.toFixed(1)} μg/dL。${ok?'18 μg/dL以上です。':'18 μg/dL未満です。'}<br>近年のコルチゾール測定法ではより低いカットオフを採用する施設もあるため、使用している測定系の施設基準を優先してください。二次性/三次性副腎不全の早期では迅速ACTH負荷が保たれることもあり、基礎ACTH・コルチゾール、CRH負荷などと総合判定します。`}};
+      const cut=Number.isFinite(v[4])?v[4]:18; const peak=Math.max(v[1],v[2]); const times=[0,30,60]; const idx=v.slice(1,3).indexOf(peak)+1; const ok=peak>=cut;
+      return {results:[{label:'コルチゾール頂値',value:peak,decimals:1,unit:'μg/dL'},{label:'頂値時点',text:`${times[idx]}分`},{label:`${cut} μg/dL基準（${Number.isFinite(v[4])?'施設':'従来'}）`,text:ok?'反応あり':'反応不良を疑う',wide:true}],interpretation:{cls:ok?'ok':'hi',html:`<strong>${ok?'✅ 使用基準では十分な反応':'🔴 副腎皮質反応不良を疑う'}</strong><br>コルチゾール頂値 ${peak.toFixed(1)} μg/dL。${cut} μg/dL${ok?'以上':'未満'}です。<br>近年のコルチゾール測定法ではより低いカットオフを採用する施設もあるため、使用している測定系の施設基準を優先してください。二次性/三次性副腎不全の早期では迅速ACTH負荷が保たれることもあり、基礎ACTH・コルチゾール、CRH負荷などと総合判定します。${v[0]>peak?'<br>前値が負荷後頂値を上回っています。採血時刻・検査条件を確認してください。':''}`}};
     }
   },
   {
@@ -2477,7 +2507,7 @@ const CALCS = [
     id:'dst8', title:'8 mgデキサメタゾン抑制試験',
     desc:'ACTH依存性Cushing症候群で、8 mg一晩デキサメタゾン抑制試験の前後コルチゾールから抑制率を計算します。日本の基準では50%以上の抑制がCushing病（下垂体性）を支持します。',
     inputs:[{label:'負荷前コルチゾール',unit:'μg/dL',ph:'20'},{label:'翌朝コルチゾール',unit:'μg/dL',ph:'8'}],
-    validate:(v)=> baseValidate(v),
+    validate:(v)=>!Number.isFinite(v[0])||v[0]<=0||!Number.isFinite(v[1])||v[1]<0?'前値は正、翌朝値は0以上で入力してください。':null,
     compute:(v)=>{
       const sup=(1-v[1]/v[0])*100, pit=sup>=50;
       return {results:[{label:'負荷前',value:v[0],decimals:2,unit:'μg/dL'},{label:'翌朝',value:v[1],decimals:2,unit:'μg/dL'},{label:'抑制率',value:sup,decimals:1,unit:'%'}],interpretation:{cls:pit?'ok':'brd',html:`<strong>${pit?'✅ Cushing病を支持':'⚠️ 50%未満：下垂体性を支持しない'}</strong><br>コルチゾール抑制率 ${sup.toFixed(1)}%。${pit?'50%以上の抑制で、ACTH依存性Cushing症候群において下垂体性（Cushing病）を支持します。':'50%未満です。異所性ACTH症候群を含む鑑別が必要ですが、Cushing病でも重症高コルチゾール血症やmacroadenomaでは抑制されないことがあります。'}<br>8 mg DST単独で局在診断は確定せず、CRH/DDAVP試験、MRI、必要時IPSS等と総合します。褐色細胞腫・パラガングリオーマが疑われる場合はデキサメタゾン投与によるクリーゼに注意してください。`}};
@@ -2508,8 +2538,10 @@ const CALCS = [
       const type=v[0], pos=type==='pra'?200:40, border=type==='pra'?100:20, denom=type==='pra'?'PRA':'ARC';
       const rows=[], judgments=[];
       function addArr(label,pacIdx,reninIdx,judgeLabel,includeOverall){
-        const iv=ratioInterval(getInputMeta(pacIdx),getInputMeta(reninIdx));
-        const j=classifyArrInterval(iv,pos,border);
+        const range=hratio(hv(v,pacIdx),hv(v,reninIdx));
+        const iv={text:hformat(range)};
+        const p=hge(range,hpoint(pos)), b=hge(range,hpoint(border));
+        const j=p===true?{level:2,label:'陽性'}:b===false?{level:0,label:'陰性域'}:p===false&&b===true?{level:1,label:'暫定陽性（境界域）'}:{level:3,label:'判定保留（測定限界値を含む）'};
         rows.push({label:'ARR '+label,text:iv.text,unit:`PAC/${denom}`});
         if(judgeLabel) rows.push({label:judgeLabel,text:j.label});
         if(includeOverall) judgments.push(j);
@@ -2551,10 +2583,11 @@ const CALCS = [
       const den=pts.reduce((a,p)=>a+(p[0]-mx)**2,0); if(den<1e-9) return {results:[{label:'判定不可',text:'Naの変化がなく回帰できません',wide:true}],interpretation:{cls:'brd',html:'血清Naに十分な変化がないため、Na―AVP回帰を計算できません。'}};
       const slope=pts.reduce((a,p)=>a+(p[0]-mx)*(p[1]-my),0)/den, intercept=my-slope*mx, pred=slope*149+intercept;
       const supports=slope<0.1 || pred<1.0; const nas=pts.map(p=>p[0]), range=Math.max(...nas)-Math.min(...nas);
-      const baseline=pts.find(p=>p[2]===0); const warnings=[];
+      const baseline=pts.find(p=>p[2]===0); const warnings=[]; const insufficient=Math.max(...nas)<149||range<4||(baseline&&baseline[0]>=150);
       if(baseline && baseline[0]>=150) warnings.push('負荷前Naが150 mEq/L以上です。ガイドラインでは著明な脱水時の高張食塩水負荷・水制限試験は危険で避けるべきとされています。');
       if(range<4) warnings.push('Naの変化幅が小さく、回帰式による判定は不安定な可能性があります。');
-      return {sections:[{title:'Na―AVP回帰',results:[{label:'回帰直線の傾き',value:slope,decimals:3,unit:'pg/mL per mEq/L'},{label:'Na=149時の推定AVP',value:pred,decimals:2,unit:'pg/mL'},{label:'Na変化幅',value:range,decimals:1,unit:'mEq/L'}]},{title:'判定',results:[{label:'中枢性尿崩症基準',text:supports?'該当：AVP分泌低下を支持':'非該当',wide:true},{label:'基準',text:'傾き <0.1 または 推定AVP <1.0',wide:true}]}],interpretation:{cls:supports?'hi':'ok',html:`<strong>${supports?'🔴 AVP分泌低下（中枢性尿崩症）を支持':'✅ この回帰基準ではAVP分泌低下を支持しない'}</strong><br>5%高張食塩水 0.05 mL/kg/minを120分投与する日本内分泌学会2023の方法に対応した参考判定です。診断には多尿（成人3 L/日以上または40 mL/kg/日以上）、尿浸透圧≤300 mOsm/kg、臨床背景・MRI等も必要です。${warnings.length?'<br><strong>注意：</strong>'+warnings.join('<br>'):''}<br>この負荷は自己実施を想定したものではなく、血清Na・循環動態を監視できる医療機関で行う検査です。`}};
+      if(Math.max(...nas)<149) warnings.push('Na 149 mEq/Lに達しておらず、149時のAVPは外挿となるためツールでは判定保留とします。');
+      return {sections:[{title:'Na―AVP回帰',results:[{label:'回帰直線の傾き',value:slope,decimals:3,unit:'pg/mL per mEq/L'},{label:'Na=149時の推定AVP',value:pred,decimals:2,unit:'pg/mL'},{label:'Na変化幅',value:range,decimals:1,unit:'mEq/L'}]},{title:'判定',results:[{label:'中枢性尿崩症基準',text:insufficient?'判定保留：Na刺激・検査条件を再確認':supports?'該当：AVP分泌低下を支持':'非該当',wide:true},{label:'基準',text:'傾き <0.1 または 推定AVP <1.0',wide:true}]}],interpretation:{cls:insufficient?'brd':supports?'hi':'ok',html:`<strong>${insufficient?'判定保留：十分なNa刺激や安全な検査条件を確認（ツール上の安全確認）':supports?'🔴 AVP分泌低下（中枢性尿崩症）を支持':'✅ この回帰基準ではAVP分泌低下を支持しない'}</strong><br>5%高張食塩水 0.05 mL/kg/minを120分投与する日本内分泌学会2023の方法に対応した参考判定です。診断には多尿（成人3 L/日以上または40 mL/kg/日以上）、尿浸透圧≤300 mOsm/kg、臨床背景・MRI等も必要です。${warnings.length?'<br><strong>注意：</strong>'+warnings.join('<br>'):''}<br>この負荷は自己実施を想定したものではなく、血清Na・循環動態を監視できる医療機関で行う検査です。`}};
     }
   },
   {
@@ -2572,12 +2605,14 @@ const CALCS = [
       if(!isNaN(v[2])&&(v[2]<=0||v[3]<=0)) return '尿量は正の値を入力してください。'; return null;
     },
     compute:(v)=>{
-      const osmRise=(v[1]/v[0]-1)*100, osmResponse=v[1]>300 && v[1]>v[0];
+      const osmRise=(v[1]/v[0]-1)*100, osmResponse=v[1]>=300 && v[1]>v[0];
       const haveVol=!isNaN(v[2]); const volDrop=haveVol?(1-v[3]/v[2])*100:null; const volResponse=haveVol?v[3]<v[2]:null;
       let judge,cls;
       if(v[0]>300){judge='水制限時点で尿浸透圧>300：典型的尿崩症基準を満たさず';cls='brd';}
-      else if(osmResponse && (!haveVol || volResponse)){judge='バソプレシン反応あり：中枢性尿崩症を支持';cls='hi';}
-      else {judge='反応乏しい：腎性尿崩症を考慮';cls='brd';}
+      else if(osmResponse && volResponse){judge='尿浸透圧上昇・尿量減少：中枢性尿崩症を支持';cls='hi';}
+      else if(osmResponse && !haveVol){judge='尿濃縮反応あり：中枢性尿崩症を示唆（尿量反応未評価）';cls='brd';}
+      else if(osmRise<=0){judge='尿濃縮反応なし：腎性尿崩症を考慮';cls='brd';}
+      else {judge='部分反応／尿量反応不一致：判定保留';cls='brd';}
       const res=[{label:'尿浸透圧上昇率',value:osmRise,decimals:0,unit:'%'},{label:'最大尿浸透圧',value:v[1],decimals:0,unit:'mOsm/kg'},{label:'判定',text:judge,wide:true}];
       if(haveVol) res.push({label:'30分尿量減少率',value:volDrop,decimals:0,unit:'%'});
       return {results:res,interpretation:{cls,html:`<strong>${judge}</strong><br>中枢性尿崩症では水制限後も尿浸透圧が300 mOsm/kgを超えず、バソプレシン負荷後に尿量が減少し尿浸透圧が300 mOsm/kg以上へ上昇することが診断手引きの所見です。腎性尿崩症では反応を認めません。<br><strong>重要：</strong>この診断試験は水制限後にバソプレシン（ピトレシン）5単位皮下注で行うもので、高張食塩水負荷後に続けて行うものではありません。DDAVPは作用時間が長く水中毒の危険があるため、診断用バソプレシンの代用として推奨されません。`}};
@@ -2695,7 +2730,8 @@ const CALCS = [
       const failed = criteria.filter(c=>c.state===false);
       const formalAll = failed.length===0 && unknown.length===0;
       let overall, cls;
-      if(formalAll && overload!=='yes') { overall='SIADH確実例の診断基準を満たす'; cls='hi'; }
+      if(formalAll && overload==='no') { overall='SIADHの入力上の検査基準に合致（除外診断が必要）'; cls='hi'; }
+      else if(formalAll && overload==='unknown') { overall='検査基準に合致・体液量評価未確認：判定保留'; cls='brd'; }
       else if(formalAll && overload==='yes') { overall='形式上は基準を満たすが、細胞外液量過剰の鑑別が必要'; cls='brd'; }
       else if(failed.length>0) { overall='SIADH確実例の診断基準を満たさない'; cls='brd'; }
       else { overall='判定保留：未評価／判定保留項目あり'; cls='brd'; }
@@ -2773,8 +2809,8 @@ const CALCS = [
     compute:(v)=>{
       const ratio=v[1]/v[0], pct=(ratio-1)*100, support=ratio>=1.5;
       const res=[{label:'ACTH 頂値/前値',value:ratio,decimals:2,unit:'倍'},{label:'ACTH増加率',value:pct,decimals:0,unit:'%'},{label:'判定',text:support?'≥1.5倍：Cushing病を支持':'<1.5倍：支持所見なし',wide:true}];
-      if(!isNaN(v[2])) res.push({label:'コルチゾール増加率',value:v[2]===0?0:(v[3]/v[2]-1)*100,decimals:0,unit:'%'});
-      return {results:res,interpretation:{cls:support?'ok':'brd',html:`<strong>${support?'✅ Cushing病を支持する反応':'⚠️ Cushing病を支持するACTH反応を認めず'}</strong><br>DDAVP 4 μg静注後ACTHが前値の1.5倍以上となることを日本内分泌学会の支持所見として判定しています。陰性でもCushing病を除外できず、陽性のみで確定もできません。CRH試験、8 mg DST、MRI、必要時IPSSなどと統合してください。<br>このDDAVP試験はCushing病鑑別のためのもので、尿崩症診断でバソプレシン負荷の代用としてDDAVPを使用することを意味しません。`}};
+      if(!isNaN(v[2])) res.push(v[2]===0?{label:'コルチゾール増加率',text:'前値0：算出不可'}:{label:'コルチゾール増加率',value:(v[3]/v[2]-1)*100,decimals:0,unit:'%'});
+      return {results:res,interpretation:{cls:support?'ok':'brd',html:`<strong>${support?'✅ Cushing病を支持する反応':'⚠️ Cushing病を支持するACTH反応を認めず'}</strong><br>DDAVP 4 μg静注後ACTHが前値の1.5倍以上となることを日本内分泌学会の支持所見として判定しています。陰性でもCushing病を除外できず、陽性のみで確定もできません。CRH試験、8 mg DST、MRI、必要時IPSSなどと統合してください。<br>検査薬としてのDDAVPは保険適用外です。このDDAVP試験はCushing病鑑別のためのもので、尿崩症診断でバソプレシン負荷の代用としてDDAVPを使用することを意味しません。`}};
     }
   },
 
@@ -4094,13 +4130,13 @@ function parseLimitedNumber(raw){
   const num = '([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)';
   let m;
   m = s.match(new RegExp('^<\\s*=?\\s*'+num+'$'));
-  if(m) return {value:parseFloat(m[1]), relation:'lt', raw:raw, display:'<'+m[1]};
+  if(m) return {value:parseFloat(m[1]), relation:'lt', inclusive:s.includes('='), raw:raw, display:(s.includes('=')?'≤':'<')+m[1]};
   m = s.match(new RegExp('^>\\s*=?\\s*'+num+'$'));
-  if(m) return {value:parseFloat(m[1]), relation:'gt', raw:raw, display:'>'+m[1]};
+  if(m) return {value:parseFloat(m[1]), relation:'gt', inclusive:s.includes('='), raw:raw, display:(s.includes('=')?'≥':'>')+m[1]};
   m = s.match(new RegExp('^'+num+'\\s*<\\s*=?$'));
-  if(m) return {value:parseFloat(m[1]), relation:'gt', raw:raw, display:'>'+m[1]};
+  if(m) return {value:parseFloat(m[1]), relation:'gt', inclusive:s.includes('='), raw:raw, display:(s.includes('=')?'≥':'>')+m[1]};
   m = s.match(new RegExp('^'+num+'\\s*>\\s*=?$'));
-  if(m) return {value:parseFloat(m[1]), relation:'lt', raw:raw, display:'<'+m[1]};
+  if(m) return {value:parseFloat(m[1]), relation:'lt', inclusive:s.includes('='), raw:raw, display:(s.includes('=')?'≤':'<')+m[1]};
   if(new RegExp('^'+num+'$').test(s)) return {value:parseFloat(s), relation:null, raw:raw, display:s};
   return {value:NaN, relation:'invalid', raw:raw, display:s};
 }
@@ -4144,11 +4180,11 @@ function limitedInputNotice(c,metas){
     const inp=c.inputs[i]; if(!inp||inp.type==='select') return;
     const unit=inp.unit?' '+inp.unit:'';
     const kind=m.relation==='lt'?'測定感度未満':'測定上限超';
-    items.push(inp.label+'：'+m.display+unit+'（'+kind+'）');
+    items.push(inp.label+'：'+m.display.replace(/</g,'&lt;').replace(/>/g,'&gt;')+unit+'（'+kind+'）');
   });
   if(!items.length) return '';
   return '<strong>🧪 測定限界値を含む入力</strong><br>'+items.join('<br>')
-    +'<br>測定限界値を含む項目は真の値が一点に定まりません。下記の計算・閾値判定は参考として解釈してください。'
+    +'<br>測定限界値を含む項目は真の値が一点に定まりません。負荷試験では可能な範囲で判定し、確定できない場合は保留とします。他の計算は参考値です。'
     +'カプトプリル負荷試験のARRは、可能な範囲（&gt; / &lt;）を考慮して判定します。';
 }
 function appendLimitedNotice(out,c,metas){
@@ -4156,6 +4192,112 @@ function appendLimitedNotice(out,c,metas){
   if(out.interpretation) out.interpretation.html+='<br><br>'+note;
   else out.interpretation={cls:'brd',html:note};
   return out;
+}
+// 負荷試験：測定限界を区間として保持。開区間の端点も考慮する。
+function hpoint(x){return {lo:x,hi:x,ol:false,oh:false};}
+function hv(v,i){
+  if(!Number.isFinite(v[i]))return null;
+  const m=getInputMeta(i);
+  if(m.relation==='lt')return {lo:0,hi:v[i],ol:false,oh:!m.inclusive};
+  if(m.relation==='gt')return {lo:v[i],hi:Infinity,ol:!m.inclusive,oh:true};
+  return hpoint(v[i]);
+}
+function hraw(v,i){const m=getInputMeta(i);return (m.relation==='lt'?(m.inclusive?'≤':'&lt;'):m.relation==='gt'?(m.inclusive?'≥':'&gt;'):'')+String(v[i]);}
+function hge(a,b,inclusive=true){
+  if(!a||!b)return null;
+  if(inclusive){if(a.lo>=b.hi)return true;if(a.hi<b.lo||(a.hi===b.lo&&(a.oh||b.ol)))return false;}
+  else {if(a.lo>b.hi||(a.lo===b.hi&&(a.ol||b.oh)))return true;if(a.hi<=b.lo)return false;}
+  return null;
+}
+function hratio(a,b){
+  if(!a||!b||b.hi<=0)return null;
+  const lo=b.hi===Infinity?0:a.lo/b.hi;
+  const hi=b.lo===0?Infinity:a.hi/b.lo;
+  return {lo,hi,ol:lo>0&&(a.ol||b.oh),oh:hi===Infinity||a.oh||b.ol};
+}
+function hdiff(a,b){return {lo:a.lo-b.hi,hi:a.hi-b.lo,ol:a.ol||b.oh,oh:a.oh||b.ol};}
+function hpeak(xs){return {lo:Math.max(...xs.map(x=>x.lo)),hi:Math.max(...xs.map(x=>x.hi)),ol:xs.some(x=>x.lo===Math.max(...xs.map(z=>z.lo))&&x.ol),oh:xs.filter(x=>x.hi===Math.max(...xs.map(z=>z.hi))).every(x=>x.oh)};}
+function hformat(x){
+  if(!x)return '算出不能';
+  const f=n=>Number.isFinite(n)?String(Number(n.toPrecision(7))):(n<0?'−∞':'∞');
+  if(x.lo===x.hi)return f(x.lo);
+  if(x.hi===Infinity&&x.lo===-Infinity)return '範囲を限定できない';
+  if(x.hi===Infinity)return (x.ol?'&gt;':'≥')+f(x.lo);
+  if(x.lo===-Infinity||x.lo===0)return (x.oh?'&lt;':'≤')+f(x.hi);
+  return (x.ol?'(':'[')+f(x.lo)+' ～ '+f(x.hi)+(x.oh?')':']');
+}
+const HORMONE_TEST_IDS=new Set(['pituitary-combined','ghrp2','rapid-acth','dst05','dst1','dst8','captopril','hypertonic-saline','vasopressin-di','ddavp-cushing','avs-pa','ogtt75','glucagon-cpr','siadh','ft3-ft4-ratio']);
+function hormoneLimitResult(c,v){
+  const has=currentInputMeta.some(m=>m&&(m.relation==='lt'||m.relation==='gt'));
+  if(!has||!HORMONE_TEST_IDS.has(c.id)||['pituitary-combined','captopril'].includes(c.id))return null;
+  let text='判定保留（測定限界値を含む）', detail='測定限界を一点の実測値として代入すると誤判定の可能性があるため、確定的な判定・計算は表示しません。実測値または施設での個別評価が必要です。',rows=[];
+  function result(j,t){text=j;detail=t;}
+  const ge=(a,n)=>hge(a,hpoint(n)), gt=(a,n)=>hge(a,hpoint(n),false);
+  const value=(i)=>hv(v,i);
+  if(c.id==='ghrp2'||c.id==='rapid-acth'){
+    const gh=c.id==='ghrp2', ids=gh?[0,1,2,3,4]:[1,2];
+    const peak=hpeak(ids.map(value)); const cut=gh?9:(Number.isFinite(v[4])?v[4]:18);
+    const hit=gh?gt(peak,cut):ge(peak,cut);
+    rows.push({label:gh?'測定GH頂値の範囲':'負荷後頂値の範囲',text:hformat(peak),unit:gh?'ng/mL':'μg/dL'});
+    if(hit!==null)result(gh?(hit?'重症GH分泌不全の検査基準非該当':'重症GH分泌不全の検査基準に該当'):(hit?'頂値基準以上：反応あり':'頂値基準未満：反応不良を疑う'),`測定限界を考慮しても頂値基準（${gh?'≤':'≥'}${cut}）との関係が確定します。病歴・他の検査・測定法を合わせて判定してください。`);
+  }else if(c.id==='dst05'){
+    const a=value(0), hi=ge(a,5), mid=ge(a,3);
+    rows.push({label:'翌朝コルチゾール',text:hraw(v,0),unit:'μg/dL'});
+    if(hi===true)result('5以上：Cushing病を疑う','国内0.5 mg DSTの参考基準に該当。単独では診断不可。');
+    else if(hi===false&&mid===true)result('3以上5未満：軽症例を疑う','国内0.5 mg DSTの参考基準。追加評価が必要。');
+    else if(mid===false)result('3未満：スクリーニング陽性域に該当せず','周期性や薬剤等に注意。');
+  }else if(c.id==='dst1'){
+    const a=value(0), hit=gt(a,1.8);rows.push({label:'翌朝コルチゾール',text:hraw(v,0),unit:'μg/dL'});
+    if(hit!==null)result(hit?'抑制不十分（1.8超）':'抑制あり（1.8以下）','ESE 2023の1 mg DST基準。副腎性SCSの国内診断は他所見も合わせて評価。');
+  }else if(c.id==='hypertonic-saline'){
+    const pts=[]; for(let i=0;i<10;i+=2)if(Number.isFinite(v[i]))pts.push({na:value(i),avp:value(i+1),t:i/2*30});
+    if(pts.every(p=>p.na.lo===p.na.hi)){
+      const ns=pts.map(p=>p.na.lo), mean=ns.reduce((a,b)=>a+b,0)/ns.length;
+      const den=ns.reduce((a,b)=>a+(b-mean)**2,0), min=Math.min(...ns),max=Math.max(...ns);
+      if(den>0){
+        function linear(weights){let lo=0,hi=0,ol=false,oh=false;weights.forEach((w,i)=>{if(w===0)return;const a=pts[i].avp;if(w>0){lo+=w*a.lo;hi+=w*a.hi;ol=ol||a.ol;oh=oh||a.oh;}else{lo+=w*a.hi;hi+=w*a.lo;ol=ol||a.oh;oh=oh||a.ol;}});return {lo,hi,ol,oh};}
+        const sw=ns.map(n=>(n-mean)/den), slope=linear(sw), pred=linear(sw.map(w=>1/ns.length+(149-mean)*w));
+        rows.push({label:'傾きの範囲',text:hformat(slope)},{label:'Na149時推定AVPの範囲',text:hformat(pred),unit:'pg/mL'});
+        if(max>=149&&max-min>=4&&!(pts[0].t===0&&pts[0].na.lo>=150)){
+          const a=ge(slope,.1),b=ge(pred,1);
+          if(a===false||b===false)result('AVP分泌低下を支持','測定限界を含めても傾き0.1未満またはNa149時推定AVP 1.0未満の基準を満たすことが確認できます。単独では疾患確定不可。');
+          else if(a===true&&b===true)result('回帰基準に非該当','測定限界を含めても両基準を満たしません。単独で中枢性尿崩症を除外しないでください。');
+        }else detail='Na刺激不足または検査条件を再確認してください。区間の参考計算のみ表示します。';
+      }
+    }
+  }else if(c.id==='vasopressin-di'){
+    const pre=value(0),post=value(1),before=value(2),after=value(3);
+    const preOK=gt(pre,300),postOK=ge(post,300),rise=hge(post,pre,false),drop=before&&after?hge(before,after,false):null;
+    rows.push({label:'水制限終了時尿浸透圧',text:hraw(v,0),unit:'mOsm/kg'},{label:'負荷後最大尿浸透圧',text:hraw(v,1),unit:'mOsm/kg'});
+    if(preOK===true)result('典型的水制限基準に非該当','水制限後の尿浸透圧が300を超えています。部分型や多飲症等も鑑別。');
+    else if(preOK===false&&postOK===true&&rise===true&&drop===true)result('中枢性尿崩症を支持','水制限後300以下、負荷後300以上へ上昇し尿量減少を確認。診断には臨床所見・除外診断も必要です。');
+    else if(preOK===false&&postOK===true&&rise===true&&!before)result('尿濃縮反応あり：尿量反応未評価','中枢性尿崩症を示唆しますが、尿量反応が未確認です。');
+  }else if(c.id==='ogtt75'){
+    const f=value(1),one=value(2),two=value(3),a1=value(4);
+    if(v[0]==='general'){
+      const dmF=ge(f,126),dm2=ge(two,200),ifg=ge(f,110),igt=ge(two,140);
+      if(dmF===true||dm2===true)result('糖尿病型','日本糖尿病学会の血糖基準に該当。単回の結果のみでは糖尿病を確定できない場合があります。');
+      else if(ifg===false&&igt===false)result('正常型','空腹時110未満かつ2時間140未満。');
+      else if(dmF===false&&dm2===false&&(ifg===true||igt===true))result('境界型','糖尿病型にも正常型にも該当しません。');
+    }else{
+      const overtF=ge(f,126),overtA=a1?ge(a1,6.5):false, hits=[ge(f,92),ge(one,180),ge(two,153)];
+      if(overtF===true||overtA===true)result('妊娠中の明らかな糖尿病の基準に該当','空腹時血糖またはHbA1c基準に該当。産科の診療手順で総合評価。');
+      else if(hits.some(x=>x===true)&&overtF===false&&overtA===false)result('GDM血糖基準に該当','明らかな糖尿病の除外も必要です。2時間200以上の可能性がある場合は追加確認してください。');
+      else if(hits.every(x=>x===false)&&overtA===false)result('GDM血糖基準に非該当','入力した血糖範囲はすべて基準未満。');
+    }
+  }else if(c.id==='glucagon-cpr'){
+    const post=value(1),delta=hdiff(post,value(0));
+    rows.push({label:'負荷後CPR',text:hraw(v,1),unit:'ng/mL'},{label:'ΔCPRの範囲',text:hformat(delta),unit:'ng/mL'});
+    if(ge(post,1)===false&&ge(delta,.5)===false)result('分泌予備能が著明に低下（参考）','負荷後CPR 1未満かつΔCPR 0.5未満。腎機能・血糖等と総合。');
+    else if(ge(post,2)===false&&ge(delta,1)===false)result('分泌予備能低下（参考）','負荷後CPR 2未満かつΔCPR 1未満。治療適応を単独で決めない。');
+    else if(gt(post,4)===true&&gt(delta,2)===true)result('分泌予備能は比較的保たれる（参考）','負荷後CPR 4超かつΔCPR 2超。腎機能の影響に注意。');
+  }else if(c.id==='dst8'||c.id==='ddavp-cushing'){
+    const r=hratio(value(1),value(0)), dst=c.id==='dst8';
+    rows.push({label:dst?'翌朝 / 前値':'ACTH頂値 / 前値',text:hformat(r),unit:'倍'});
+    const hit=dst?gt(r,.5):ge(r,1.5);
+    if(hit!==null)result((dst?!hit:hit)?'Cushing病を支持する反応':'Cushing病の支持反応なし（除外不可）',dst?'50%以上抑制を支持所見とする。単独で局在確定不可。':'ACTH 1.5倍以上を支持所見とする。検査目的のDDAVPは保険適用外。');
+  }
+  return {results:[{label:'判定',text,wide:true},...rows],interpretation:{cls:'brd',html:'<strong>'+text+'</strong><br>'+detail}};
 }
 function positiveInterval(meta){
   if(!meta||isNaN(meta.value)) return {lo:NaN,hi:NaN};
@@ -4785,9 +4927,14 @@ function runCalc(){
     const p=readLimitedField(i);
     currentInputMeta[i]=p; return p.value;
   });
-  const errMsg=c.validate(v);
-  if(errMsg){ showErr(errMsg); return; }
-  renderResult(appendLimitedNotice(c.compute(v),c,currentInputMeta));
+  const invalid=currentInputMeta.findIndex(m=>m&&(m.relation==='invalid'||(m.raw!==''&&!Number.isFinite(m.value))));
+  const invalidLimit=HORMONE_TEST_IDS.has(c.id)?currentInputMeta.findIndex(m=>m&&m.relation==='lt'&&m.value<=0):-1;
+  const errMsg=invalid>=0?c.inputs[invalid].label+'：正しい数値を入力してください。':invalidLimit>=0?c.inputs[invalidLimit].label+'：測定下限は正の数値で入力してください。':c.validate(v);
+  if(errMsg){ document.getElementById('res-card').classList.add('hidden'); showErr(errMsg); return; }
+  const out=hormoneLimitResult(c,v)||c.compute(v);
+  const refs={'ghrp2':['指定難病78：成人GH分泌不全症','https://www.nanbyou.or.jp/entry/4018'],'rapid-acth':['日本内分泌学会：副腎不全診療指針','https://www.j-endo.jp/modules/edu/index.php?content_id=2'],'dst05':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'dst1':['ESE 2023 副腎偶発腫ガイドライン','https://doi.org/10.1093/ejendo/lvad066'],'dst8':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'captopril':['日本内分泌学会：PA診療ガイドライン2021','https://www.j-endo.jp/modules/edu/index.php?content_id=2'],'hypertonic-saline':['指定難病72：中枢性尿崩症','https://www.nanbyou.or.jp/entry/3989'],'vasopressin-di':['指定難病72：中枢性尿崩症','https://www.nanbyou.or.jp/entry/3989'],'ddavp-cushing':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'avs-pa':['日本内分泌学会：PA診療ガイドライン2021','https://www.j-endo.jp/modules/edu/index.php?content_id=2'],'siadh':['指定難病72：SIADH','https://www.nanbyou.or.jp/entry/3989']};
+  if(refs[c.id]&&out.interpretation){const [label,url]=refs[c.id];out.interpretation.html+='<br><span style="font-size:.78rem">出典：<a href="'+url+'" target="_blank" rel="noopener">'+label+'</a></span>';}
+  renderResult(appendLimitedNotice(out,c,currentInputMeta));
 }
 
 function resetAll(){
