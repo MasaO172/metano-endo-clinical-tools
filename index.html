@@ -1324,12 +1324,12 @@ const CALCS = [
   },
   {
     id:'fib4', title:'FIB-4 index',
-    desc:'年齢・血小板数・AST・ALTから進行肝線維化のリスクを層別化します。血小板数は「万/μL」で入力してください。MASLD/NAFLDでは35〜64歳は1.3未満を低リスク、2.67超を高リスクの目安とし、65歳以上では年齢による偽陽性を減らすため低リスク側のカットオフを2.0に上げます。35歳未満では精度が低いため単独判定に不向きです。',
-    inputs:[{label:'年齢',unit:'歳',ph:'55'},{label:'血小板数',unit:'万/μL',ph:'20.0'},{label:'AST',unit:'U/L',ph:'40'},{label:'ALT',unit:'U/L',ph:'35'}],
+    desc:'年齢・血小板数・AST・ALTから進行肝線維化のリスクを層別化します。血小板数はSI単位（×10⁹/L、初期設定）または万/μLから選択できます（200 ×10⁹/L = 20 万/μL）。MASLD/NAFLDでは35〜64歳は1.3未満を低リスク、2.67超を高リスクの目安とし、65歳以上では年齢による偽陽性を減らすため低リスク側のカットオフを2.0に上げます。35歳未満では精度が低いため単独判定に不向きです。',
+    inputs:[{label:'年齢',unit:'歳',ph:'55'},{label:'血小板数',unit:'×10⁹/L',ph:'200',plateletUnits:true},{label:'AST',unit:'U/L',ph:'40'},{label:'ALT',unit:'U/L',ph:'35'}],
     validate:(v)=> baseValidate(v),
     compute:(v)=>{
       const age=v[0];
-      const plt=v[1]*10;
+      const plt=v[1]; // runCalcで血小板を×10⁹/Lに統一済み
       const val=(age*v[2])/(plt*Math.sqrt(v[3]));
       let interp;
       if(age<35){
@@ -1976,14 +1976,14 @@ const CALCS = [
   },
   {
     id:'nafld-fibrosis', title:'NAFLD fibrosis score (NFS)',
-    desc:'年齢・BMI・糖代謝異常・AST/ALT比・血小板・AlbからNAFLD fibrosis scoreを算出し、advanced fibrosisの低・中間・高リスクを参考分類します。',
+    desc:'年齢・BMI・糖代謝異常・AST/ALT比・血小板・AlbからNAFLD fibrosis scoreを算出し、advanced fibrosisの低・中間・高リスクを参考分類します。血小板数はSI単位（×10⁹/L、初期設定）または万/μLから選択できます。',
     inputs:[
       {label:'年齢',unit:'歳',ph:'58'},
       {label:'BMI',unit:'kg/m²',ph:'29'},
       {label:'IFGまたは糖尿病',type:'select',options:[{value:'no',label:'なし'},{value:'yes',label:'あり'}]},
       {label:'AST',unit:'U/L',ph:'40'},
       {label:'ALT',unit:'U/L',ph:'55'},
-      {label:'血小板',unit:'×10⁴/μL',ph:'18'},
+      {label:'血小板数',unit:'×10⁹/L',ph:'180',plateletUnits:true},
       {label:'Alb',unit:'g/dL',ph:'4.0'},
     ],
     validate:(v)=>{
@@ -1994,7 +1994,7 @@ const CALCS = [
     },
     compute:(v)=>{
       const [age,bmi,ifg,ast,alt,plt,alb]=v;
-      const plt109=plt*10;
+      const plt109=plt; // runCalcで血小板を×10⁹/Lに統一済み
       const nfs=-1.675+0.037*age+0.094*bmi+1.13*(ifg==='yes'?1:0)+0.99*(ast/alt)-0.013*plt109-0.66*alb;
       let risk,cls;
       if(nfs<-1.455){risk='advanced fibrosis低リスク';cls='ok';}
@@ -4142,10 +4142,31 @@ function parseLimitedNumber(raw){
 }
 function supportsLimitSelector(inp){
   if(!inp || inp.type==='select') return false;
+  if(inp.plateletUnits) return true;
   const u=String(inp.unit||'');
   // 検査室で測定限界（感度未満／上限超）が付き得る主な検査単位。
   // 身長・体重・年齢・投与量などの一般入力には表示しない。
   return /^(?:%|U\/L|g\/dL|g\/gCr|mEq\/L|mEq\/gCr|mIU\/mL|mOsm\/kg|mg\/dL|mg\/gCr|mg\/mg|mmol\/L|ng\/dL|ng\/mL|ng\/mL\/h|pg\/mL|pmol\/L|μIU\/mL|μU\/mL|μg\/dL|万\/μL|PRA\/ARC|施設単位|選択単位)$/.test(u);
+}
+// FIB-4 / NFS: 選択された単位を明示し、計算時だけSI単位へ換算する。
+function plateletUnitInfo(i){
+  const el=document.getElementById('plt-unit'+i);
+  const man=el && el.value==='man';
+  return {unit:man?'万/μL':'×10⁹/L',factor:man?10:1};
+}
+function updatePlateletUnit(i){
+  const c=CALCS.find(x=>x.id===currentCalc);
+  if(!c || !c.inputs[i] || !c.inputs[i].plateletUnits) return;
+  const info=plateletUnitInfo(i);
+  const el=document.getElementById('f'+i);
+  // 単位だけを変えて旧数値を誤って使用することを防ぐ。
+  el.value='';
+  el.placeholder='例: '+(info.factor===10?String(Number(c.inputs[i].ph)/10):c.inputs[i].ph);
+  document.getElementById('unit-label'+i).textContent=info.unit;
+  const rel=document.getElementById('rel'+i); if(rel) rel.value='eq';
+  updateLimitHint(i);
+  document.getElementById('res-card').classList.add('hidden');
+  document.getElementById('err-msg').style.display='none';
 }
 function readLimitedField(i){
   const el=document.getElementById('f'+i);
@@ -4178,7 +4199,8 @@ function limitedInputNotice(c,metas){
   metas.forEach((m,i)=>{
     if(!m||(m.relation!=='lt'&&m.relation!=='gt')) return;
     const inp=c.inputs[i]; if(!inp||inp.type==='select') return;
-    const unit=inp.unit?' '+inp.unit:'';
+    const actualUnit=m.unit||inp.unit;
+    const unit=actualUnit?' '+actualUnit:'';
     const kind=m.relation==='lt'?'測定感度未満':'測定上限超';
     items.push(inp.label+'：'+m.display.replace(/</g,'&lt;').replace(/>/g,'&gt;')+unit+'（'+kind+'）');
   });
@@ -4862,10 +4884,12 @@ function renderForm(id){
       const lim = supportsLimitSelector(inp);
       if(lim) hasLimitField = true;
       html += `<div class="field"><label>${inp.label}${req}</label>`
+            + (inp.plateletUnits ? `<select id="plt-unit${i}" aria-label="血小板数の入力単位" onchange="updatePlateletUnit(${i})" style="width:100%;padding:.55rem .6rem;font-size:.92rem;border:1.5px solid var(--border);border-radius:8px;color:var(--text);background:#fff;font-family:inherit;"><option value="si" selected>SI単位（×10⁹/L）</option><option value="man">万/μL（×10⁴/μL）</option></select>` : '')
             + `<div class="inp-w${lim?' has-limit':''}">`
             + (lim ? `<select class="limit-rel" id="rel${i}" aria-label="${inp.label}の測定限界" onchange="updateLimitHint(${i})"><option value="eq">＝</option><option value="lt">＜</option><option value="gt">＞</option></select>` : '')
             + `<input type="text" class="lab-number" id="f${i}" inputmode="decimal" autocomplete="off" placeholder="例: ${inp.ph}" oninput="updateLimitHint(${i})">`
-            + `<span class="unit-lbl">${inp.unit||''}</span></div><div class="limit-hint" id="limit-hint-${i}"></div></div>`;
+            + `<span class="unit-lbl" id="unit-label${i}">${inp.unit||''}</span></div><div class="limit-hint" id="limit-hint-${i}"></div>`
+            + (inp.plateletUnits ? `<div style="font-size:.72rem;color:var(--sub);line-height:1.5;">200 ×10⁹/L = 20 万/μL。単位を変更すると血小板数の入力をクリアします。</div>` : '') + '</div>';
     }
   });
   html += '</div>';
@@ -4925,6 +4949,12 @@ function runCalc(){
   const v = c.inputs.map((inp,i)=>{
     if(inp.type==='select'){ currentInputMeta[i]=null; return document.getElementById('f'+i).value; }
     const p=readLimitedField(i);
+    if(inp.plateletUnits){
+      const info=plateletUnitInfo(i);
+      p.unit=info.unit; // 注意表示は入力時の単位・値を保持
+      currentInputMeta[i]=p;
+      return p.value*info.factor; // 計算・検証は×10⁹/Lで統一
+    }
     currentInputMeta[i]=p; return p.value;
   });
   const invalid=currentInputMeta.findIndex(m=>m&&(m.relation==='invalid'||(m.raw!==''&&!Number.isFinite(m.value))));
@@ -4932,6 +4962,11 @@ function runCalc(){
   const errMsg=invalid>=0?c.inputs[invalid].label+'：正しい数値を入力してください。':invalidLimit>=0?c.inputs[invalidLimit].label+'：測定下限は正の数値で入力してください。':c.validate(v);
   if(errMsg){ document.getElementById('res-card').classList.add('hidden'); showErr(errMsg); return; }
   const out=hormoneLimitResult(c,v)||c.compute(v);
+  const plateletIndex=c.inputs.findIndex(inp=>inp.plateletUnits);
+  if(plateletIndex>=0 && out.interpretation){
+    const meta=currentInputMeta[plateletIndex];
+    if(!meta.relation) out.interpretation.html+='<br><span style="font-size:.78rem">計算に使用した血小板数：'+Number(v[plateletIndex].toPrecision(12))+' ×10⁹/L（入力：'+meta.value+' '+meta.unit+'）</span>';
+  }
   const refs={'ghrp2':['指定難病78：成人GH分泌不全症','https://www.nanbyou.or.jp/entry/4018'],'rapid-acth':['日本内分泌学会：副腎不全診療指針','https://www.j-endo.jp/modules/edu/index.php?content_id=2'],'dst05':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'dst1':['ESE 2023 副腎偶発腫ガイドライン','https://doi.org/10.1093/ejendo/lvad066'],'dst8':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'captopril':['日本内分泌学会：PA診療ガイドライン2021','https://www.j-endo.jp/modules/edu/index.php?content_id=2'],'hypertonic-saline':['指定難病72：中枢性尿崩症','https://www.nanbyou.or.jp/entry/3989'],'vasopressin-di':['指定難病72：中枢性尿崩症','https://www.nanbyou.or.jp/entry/3989'],'ddavp-cushing':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'avs-pa':['日本内分泌学会：PA診療ガイドライン2021','https://www.j-endo.jp/modules/edu/index.php?content_id=2'],'siadh':['指定難病72：SIADH','https://www.nanbyou.or.jp/entry/3989']};
   if(refs[c.id]&&out.interpretation){const [label,url]=refs[c.id];out.interpretation.html+='<br><span style="font-size:.78rem">出典：<a href="'+url+'" target="_blank" rel="noopener">'+label+'</a></span>';}
   renderResult(appendLimitedNotice(out,c,currentInputMeta));

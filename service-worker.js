@@ -1,4 +1,4 @@
-var CACHE_NAME = 'metano-endo-clinical-tools-v17-20261129-hormone-audit';
+var CACHE_NAME = 'metano-endo-clinical-tools-v18-20261208-platelet-units';
 var CORE_ASSETS = [
   './',
   './index.html',
