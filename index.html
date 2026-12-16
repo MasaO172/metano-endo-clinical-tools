@@ -1920,58 +1920,93 @@ const CALCS = [
   },
   {
     id:'avs-pa', title:'副腎静脈サンプリング（AVS）評価',
-    desc:'原発性アルドステロン症のAVSについて、左右の選択性指数（SI）、A/C比、側性化指数（LI）、対側抑制比（CR）を自動計算します。ACTH負荷の有無でSI基準を切り替えます。',
+    desc:'ACTH負荷前・負荷後を切り替えて、左右別にカテーテル挿入成功（コルチゾール絶対値またはSI）、アルドステロン過剰分泌（PAC絶対値）、A/C、Lateralized ratio（LR）、Contralateral ratio（CR）を評価します。添付資料 p.390（虎の門病院の判定基準）を参考に実装。PACはpg/mLで入力（1 ng/dL = 10 pg/mL）。負荷前後の値を混在させないでください。',
     inputs:[
-      {label:'ACTH刺激',type:'select',options:[{value:'yes',label:'あり'},{value:'no',label:'なし'}]},
-      {label:'右副腎静脈 PAC',unit:'pg/mL',ph:'12000'},
+      {label:'採血時点（ACTH負荷）',type:'select',options:[{value:'yes',label:'負荷後'},{value:'no',label:'負荷前／負荷なし'}]},
+      {label:'右副腎静脈 PAC',unit:'pg/mL',ph:'24000'},
       {label:'右副腎静脈 Cortisol',unit:'μg/dL',ph:'600'},
-      {label:'左副腎静脈 PAC',unit:'pg/mL',ph:'2000'},
+      {label:'左副腎静脈 PAC',unit:'pg/mL',ph:'1000'},
       {label:'左副腎静脈 Cortisol',unit:'μg/dL',ph:'500'},
       {label:'IVC/末梢 PAC',unit:'pg/mL',ph:'100'},
       {label:'IVC/末梢 Cortisol',unit:'μg/dL',ph:'15'},
+      {label:'自律性コルチゾール分泌（SCS/MACS等）',type:'select',options:[{value:'unknown',label:'未確認／不明'},{value:'no',label:'なし'},{value:'yes',label:'あり／疑いあり'}]},
     ],
     validate:(v)=>{
-      const vals=v.slice(1);
-      if(vals.some(x=>isNaN(x))) return '左右副腎静脈およびIVC/末梢のPAC・Cortisolを入力してください。';
-      if(vals.some(x=>x<=0)) return 'PAC・Cortisolは正の値を入力してください。';
+      const vals=v.slice(1,7);
+      if(vals.some(x=>!Number.isFinite(x))) return '左右副腎静脈およびIVC/末梢のPAC・Cortisolを入力してください。';
+      if(vals.some(x=>x<=0)) return 'PAC・Cortisol（測定限界値を含む）は正の値を入力してください。';
       return null;
     },
     compute:(v)=>{
-      const [acth,rA,rC,lA,lC,iA,iC]=v;
-      const siR=rC/iC, siL=lC/iC, cutoff=acth==='yes'?5:2;
-      const acR=rA/rC, acL=lA/lC, acI=iA/iC;
-      const dominant=acR>=acL?'右':'左';
-      const high=Math.max(acR,acL),low=Math.min(acR,acL);
-      const li=high/low, cr=low/acI;
-      const successR=siR>=cutoff, successL=siL>=cutoff;
-      let cls='brd',decision='判定保留';
-      if(successR&&successL){
-        if(acth==='yes'){
-          if(li>4){decision=`片側性を支持（${dominant}優位）`;cls='hi';}
-          else if(li>=2){decision='境界域（LI 2〜4）';cls='brd';}
-          else {decision='明らかな片側性を示さない';cls='ok';}
-        } else {
-          if(li>4){decision=`明らかな左右差（${dominant}優位）`;cls='hi';}
-          else if(li>=2){decision=`左右差あり（${dominant}優位、総合判定）`;cls='brd';}
-          else {decision='明らかな片側性を示さない';cls='ok';}
-        }
-      } else decision='片側または両側の選択的採血不成功';
-      let extra='';
-      if(successR&&successL){
-        extra=`<br>CR = ${cr.toFixed(2)}${cr<1?'（対側抑制あり：片側性を補強）':'（CR<1の対側抑制は認めず）'}。`;
-      } else if(successR!==successL){
-        const side=successR?'右':'左';
-        const ac=successR?acR:acL;
-        const ratio=ac/acI;
-        extra=`<br>片側のみ成功：${side}副腎A/C ÷ IVC A/C = ${ratio.toFixed(2)}。5.5以上なら成功側優位、0.5以下なら反対側優位を示唆する参考所見があります。`;
+      const post=v[0]==='yes', phase=post?'ACTH負荷後':'ACTH負荷前／負荷なし';
+      const ccut=post?200:30, sicut=post?5:2, acut=post?14000:2000;
+      const [rA,rC,lA,lC,iA,iC]=[1,2,3,4,5,6].map(i=>hv(v,i));
+      const ge=(x,n)=>hge(x,hpoint(n)), gt=(x,n)=>hge(x,hpoint(n),false);
+      const lt=(x,n)=>{const q=ge(x,n);return q===null?null:!q;};
+      const or=(a,b)=>a===true||b===true?true:a===false&&b===false?false:null;
+      const status=(x,yes,no)=>x===true?yes:x===false?no:'判定保留（測定限界）';
+      const siR=hratio(rC,iC),siL=hratio(lC,iC);
+      const acR=hratio(rA,rC),acL=hratio(lA,lC),acI=hratio(iA,iC);
+      const absR=ge(rC,ccut),absL=ge(lC,ccut),sR=ge(siR,sicut),sL=ge(siL,sicut);
+      const okR=or(absR,sR),okL=or(absL,sL);
+      const overR=ge(rA,acut),overL=ge(lA,acut);
+      const both=okR===true&&okL===true;
+      const siBoth=sR===true&&sL===true;
+      const raw=(i)=>hraw(v,i);
+      const nrow=(label,x,unit='')=>({label,text:hformat(x),unit});
+      const trow=(label,text,unit='')=>({label,text,unit,wide:true});
+      const success=(x)=>status(x,'挿入成功（資料基準）','挿入成功基準を満たさない');
+      const excess=(x,ok)=>ok===true?status(x,'過剰分泌あり（資料基準）','過剰分泌基準に非該当'):'判定保留（選択的採血未確認）';
+      const criterion=(a,b)=>'C絶対値：'+status(a,'基準以上','基準未満')+'／SI：'+status(b,'基準以上','基準未満');
+      // 測定限界がある場合も、比の可能な範囲を用いて判定する。
+      const rightHigh=hge(acR,acL,false)===true,leftHigh=hge(acL,acR,false)===true;
+      const exactTie=acR.lo===acR.hi&&acL.lo===acL.hi&&acR.lo===acL.lo;
+      const dominant=rightHigh?'右副腎':leftHigh?'左副腎':exactTie?'左右同値':'判定保留（測定限界）';
+      let lr,cr;
+      if(rightHigh||leftHigh){lr=hratio(rightHigh?acR:acL,rightHigh?acL:acR);cr=hratio(rightHigh?acL:acR,acI);}
+      else if(exactTie){lr=hpoint(1);cr=hratio(acR,acI);}
+      else {
+        const rl=hratio(acR,acL),ll=hratio(acL,acR);
+        lr={lo:1,hi:Math.max(rl?rl.hi:Infinity,ll?ll.hi:Infinity),ol:false,oh:false};
+        const low={lo:Math.min(acR.lo,acL.lo),hi:Math.min(acR.hi,acL.hi),ol:false,oh:false};
+        cr=hratio(low,acI);
       }
-      const results=[
-        {label:'右SI',value:siR,decimals:2,unit:''},{label:'左SI',value:siL,decimals:2,unit:''},
-        {label:'右A/C',value:acR,decimals:2,unit:''},{label:'左A/C',value:acL,decimals:2,unit:''},
-        {label:'LI',value:li,decimals:2,unit:''},{label:'CR',value:cr,decimals:2,unit:''},
-        {label:'総合判定',text:decision,wide:true}
-      ];
-      return {sections:[{title:'カテーテル選択性',results:results.slice(0,2)},{title:'側性評価',results:results.slice(2)}],interpretation:{cls,html:`<strong>${decision}</strong><br>SI基準：${acth==='yes'?'ACTH刺激後 ≥5':'ACTHなし ≥2'}。両側成功時のLI=${li.toFixed(2)}、優位側は${dominant}です。${acth==='yes'?'JES 2021ではACTH刺激後LI>4を片側性診断の基準とします。':'ACTHなしのLIは施設基準・総合所見を重視し、ACTH刺激後基準をそのまま適用しないでください。'}${extra}<br><span style="font-size:.78rem">自律性コルチゾール分泌があるとA/C比・LIが歪むため、PAC実測値・CT所見・低K・年齢なども含め総合判定してください。</span>`}};
+      const lr4=gt(lr,4),lr2=ge(lr,2),cr1=lt(cr,1);
+      let decision='判定保留',cls='brd',detail='';
+      const strict=lr4===true&&cr1===true?true:lr4===false||cr1===false?false:null;
+      if(!both){
+        decision='局在判定保留（両側の選択的採血未確認）';
+        detail='LR・CRは参考計算です。カテーテル位置、採血条件、必要に応じ再検査を確認してください。';
+        if((okR===true&&okL===false)||(okL===true&&okR===false)){
+          detail+=' 片側のみ成功：'+(okR===true?'右':'左')+' A/C ÷ IVC A/C = '+hformat(hratio(okR===true?acR:acL,acI))+'（参考値、患側確定には用いない）。';
+        }
+      }else if(v[7]==='yes'){
+        decision='局在判定保留（自律性コルチゾール分泌あり／疑い）';
+        detail='コルチゾールによる補正が偏るため、PAC絶対値・左右差・画像などで総合評価してください。';
+      }else if(!post){
+        decision='負荷前の参考評価：'+(rightHigh||leftHigh?dominant+'のA/Cが高値':dominant);
+        detail='添付資料のLR＞4かつCR＜1はACTH負荷後の基準です。負荷前の局在は施設基準と負荷後所見を含め総合評価してください。';
+      }else if(lr4===true&&(rightHigh||leftHigh)){
+        if(cr1===true){decision='片側性を支持：'+dominant+'（患側候補）';cls='hi';detail='LR＞4かつCR＜1：添付資料の厳密な局在基準を満たします。';}
+        else if(cr1===false){decision='片側性を示唆：'+dominant+'（LR基準、対側抑制なし）';detail='LR＞4ですがCR＜1を満たさないため、添付資料の厳密な基準には非該当。総合評価が必要です。';}
+        else{decision='片側性を示唆：'+dominant+'（CR判定保留）';detail='LR＞4ですが測定限界により対側抑制を確定できません。';}
+      }else if(lr4===false&&lr2===true){
+        decision='境界域（LR 2〜4）'+(rightHigh||leftHigh?'：'+dominant+'優位（参考）':'');detail='CR、PAC絶対値、低K、CT所見、負荷前後の結果等から総合評価してください。';
+      }else if(lr2===false){
+        decision='明らかな片側性を示さない（LR＜2）';cls='ok';detail='両側性の確定ではありません。PAC絶対値等と合わせて解釈してください。';
+      }else{decision='局在判定保留（測定限界／左右差不確定）';detail='測定限界を考慮すると基準または優位側が確定しません。';}
+      if(post&&both&&!siBoth){
+        decision+='［SI基準の確認が必要］';cls='brd';
+        detail+=' 資料のコルチゾール絶対値またはSIの基準では両側成功ですが、日本内分泌学会2021の負荷後SI≧5が両側で確認できていません。局在は参考所見に留めてください。';
+      }
+      const overSummary=both&&overR===true&&overL===true?'両側がPAC過剰分泌基準に該当：IHA・両側APA等を考慮。ただしPAC絶対値のみで両側性を確定しないでください。':both&&overR!==null&&overL!==null?(overR?'右のみ':overL?'左のみ':'両側とも')+(overR||overL?'PAC過剰分泌基準に該当。':'PAC過剰分泌基準に非該当。'):'PAC過剰分泌の左右評価には測定範囲と採血成功を確認してください。';
+      const strictLabel=!post?'負荷後の基準（適用外）':!both||v[7]==='yes'?'判定保留':status(strict,'基準を満たす','基準を満たさない');
+      return {sections:[
+        {title:'評価条件：'+phase,results:[trow('カテーテル挿入成功基準','C ≥ '+ccut+' μg/dL または SI ≥ '+sicut.toFixed(1)),trow('PAC過剰分泌基準','≥ '+acut.toLocaleString('ja-JP')+' pg/mL（'+acut/10+' ng/dL）')]},
+        {title:'右副腎静脈',results:[nrow('右 Selectivity index（SI）',siR),trow('右コルチゾール',raw(2),'μg/dL'),trow('右カテーテル挿入',success(okR)),trow('右の判定根拠',criterion(absR,sR)),trow('右PAC',raw(1),'pg/mL'),trow('右アルドステロン過剰分泌',excess(overR,okR))]},
+        {title:'左副腎静脈',results:[nrow('左 Selectivity index（SI）',siL),trow('左コルチゾール',raw(4),'μg/dL'),trow('左カテーテル挿入',success(okL)),trow('左の判定根拠',criterion(absL,sL)),trow('左PAC',raw(3),'pg/mL'),trow('左アルドステロン過剰分泌',excess(overL,okL))]},
+        {title:'左右差・局在評価',results:[nrow('右 A/C',acR,'pg/mL ÷ μg/dL'),nrow('左 A/C',acL,'pg/mL ÷ μg/dL'),nrow('IVC/末梢 A/C',acI,'pg/mL ÷ μg/dL'),nrow('Lateralized ratio（LR）',lr),nrow('Contralateral ratio（CR）',cr),trow('A/C高値側（数値上）',dominant),trow('厳密な局在基準（LR＞4 かつ CR＜1）',strictLabel),trow('総合判定',decision)]}
+      ],interpretation:{cls,html:`<strong>${decision}</strong><br>${detail}<br><br>${overSummary}<br><br><strong>判定基準の出典：</strong>添付資料 p.390（虎の門病院の施設基準）。PAC絶対値は旧来の基準で測定法（RIA/CLEIA等）による差を考慮してください。<br>日本内分泌学会「原発性アルドステロン症診療ガイドライン2021」ではACTH負荷後SI≥5、LR＞4を推奨し、厳密な局在判定にはCR＜1を追加します。<br><span style="font-size:.78rem">左右のA/C高値側は数値上の比較であり、採血不成功時やコルチゾール同時産生時には患側を意味しません。SCS/MACSの合併、測定法、画像、低K、臨床所見を含めて判断し、本ツール単独で手術側を決定しないでください。</span>`}};
     }
   },
   {
@@ -4251,7 +4286,7 @@ function hformat(x){
 const HORMONE_TEST_IDS=new Set(['pituitary-combined','ghrp2','rapid-acth','dst05','dst1','dst8','captopril','hypertonic-saline','vasopressin-di','ddavp-cushing','avs-pa','ogtt75','glucagon-cpr','siadh','ft3-ft4-ratio']);
 function hormoneLimitResult(c,v){
   const has=currentInputMeta.some(m=>m&&(m.relation==='lt'||m.relation==='gt'));
-  if(!has||!HORMONE_TEST_IDS.has(c.id)||['pituitary-combined','captopril'].includes(c.id))return null;
+  if(!has||!HORMONE_TEST_IDS.has(c.id)||['pituitary-combined','captopril','avs-pa'].includes(c.id))return null;
   let text='判定保留（測定限界値を含む）', detail='測定限界を一点の実測値として代入すると誤判定の可能性があるため、確定的な判定・計算は表示しません。実測値または施設での個別評価が必要です。',rows=[];
   function result(j,t){text=j;detail=t;}
   const ge=(a,n)=>hge(a,hpoint(n)), gt=(a,n)=>hge(a,hpoint(n),false);
@@ -4967,7 +5002,7 @@ function runCalc(){
     const meta=currentInputMeta[plateletIndex];
     if(!meta.relation) out.interpretation.html+='<br><span style="font-size:.78rem">計算に使用した血小板数：'+Number(v[plateletIndex].toPrecision(12))+' ×10⁹/L（入力：'+meta.value+' '+meta.unit+'）</span>';
   }
-  const refs={'ghrp2':['指定難病78：成人GH分泌不全症','https://www.nanbyou.or.jp/entry/4018'],'rapid-acth':['日本内分泌学会：副腎不全診療指針','https://www.j-endo.jp/modules/edu/index.php?content_id=2'],'dst05':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'dst1':['ESE 2023 副腎偶発腫ガイドライン','https://doi.org/10.1093/ejendo/lvad066'],'dst8':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'captopril':['日本内分泌学会：PA診療ガイドライン2021','https://www.j-endo.jp/modules/edu/index.php?content_id=2'],'hypertonic-saline':['指定難病72：中枢性尿崩症','https://www.nanbyou.or.jp/entry/3989'],'vasopressin-di':['指定難病72：中枢性尿崩症','https://www.nanbyou.or.jp/entry/3989'],'ddavp-cushing':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'avs-pa':['日本内分泌学会：PA診療ガイドライン2021','https://www.j-endo.jp/modules/edu/index.php?content_id=2'],'siadh':['指定難病72：SIADH','https://www.nanbyou.or.jp/entry/3989']};
+  const refs={'ghrp2':['指定難病78：成人GH分泌不全症','https://www.nanbyou.or.jp/entry/4018'],'rapid-acth':['日本内分泌学会：副腎不全診療指針','https://www.j-endo.jp/modules/edu/index.php?content_id=2'],'dst05':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'dst1':['ESE 2023 副腎偶発腫ガイドライン','https://doi.org/10.1093/ejendo/lvad066'],'dst8':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'captopril':['日本内分泌学会：PA診療ガイドライン2021','https://www.j-endo.jp/modules/edu/index.php?content_id=2'],'hypertonic-saline':['指定難病72：中枢性尿崩症','https://www.nanbyou.or.jp/entry/3989'],'vasopressin-di':['指定難病72：中枢性尿崩症','https://www.nanbyou.or.jp/entry/3989'],'ddavp-cushing':['指定難病75：Cushing病','https://www.nanbyou.or.jp/entry/4018'],'avs-pa':['日本内分泌学会：PA診療ガイドライン2021','https://www.jstage.jst.go.jp/article/endocrine/97/S.October/97_1/_pdf'],'siadh':['指定難病72：SIADH','https://www.nanbyou.or.jp/entry/3989']};
   if(refs[c.id]&&out.interpretation){const [label,url]=refs[c.id];out.interpretation.html+='<br><span style="font-size:.78rem">出典：<a href="'+url+'" target="_blank" rel="noopener">'+label+'</a></span>';}
   renderResult(appendLimitedNotice(out,c,currentInputMeta));
 }
