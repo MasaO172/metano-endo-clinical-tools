@@ -1,4 +1,4 @@
-var CACHE_NAME = 'metano-endo-clinical-tools-v19-20261216-avs-lr';
+var CACHE_NAME = 'metano-endo-clinical-tools-v20-20261221-thyroid-storm';
 var CORE_ASSETS = [
   './',
   './index.html',
@@ -22,7 +22,9 @@ var CORE_ASSETS = [
 self.addEventListener('install', function(event) {
   event.waitUntil(
     caches.open(CACHE_NAME).then(function(cache) {
-      return cache.addAll(CORE_ASSETS);
+      return cache.addAll(CORE_ASSETS.map(function(path) {
+        return new Request(new URL(path, self.registration.scope), {cache:'reload'});
+      }));
     }).then(function() {
       return self.skipWaiting();
     })
@@ -33,7 +35,7 @@ self.addEventListener('activate', function(event) {
   event.waitUntil(
     caches.keys().then(function(keys) {
       return Promise.all(keys.map(function(key) {
-        if (key !== CACHE_NAME) return caches.delete(key);
+        if (key.startsWith('metano-endo-clinical-tools-v') && key !== CACHE_NAME) return caches.delete(key);
       }));
     }).then(function() {
       return self.clients.claim();
@@ -46,29 +48,27 @@ self.addEventListener('fetch', function(event) {
   var url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  if (event.request.mode === 'navigate') {
-    event.respondWith(
-      fetch(event.request).then(function(response) {
-        var copy = response.clone();
-        caches.open(CACHE_NAME).then(function(cache) { cache.put('./index.html', copy); });
-        return response;
-      }).catch(function() {
-        return caches.match('./index.html');
-      })
-    );
+  var root = new URL(self.registration.scope);
+  if (!url.pathname.startsWith(root.pathname)) return;
+  var isApp = url.pathname === root.pathname || url.pathname === root.pathname + 'index.html';
+  if (event.request.mode === 'navigate' && isApp) {
+    // HTMLだけを起動画面として保存し、マニュアルやエラー画面で上書きしない。
+    event.respondWith((async function() {
+      var cache = await caches.open(CACHE_NAME);
+      try {
+        var response = await fetch(event.request, {cache:'no-cache'});
+        if (response.ok && (response.headers.get('content-type')||'').includes('text/html')) {
+          await cache.put('./index.html',response.clone()).catch(function(){});
+          return response;
+        }
+        return (await cache.match('./index.html')) || response;
+      } catch(e) {
+        return (await cache.match('./index.html')) || Response.error();
+      }
+    })());
     return;
   }
-
-  event.respondWith(
-    caches.match(event.request).then(function(cached) {
-      if (cached) return cached;
-      return fetch(event.request).then(function(response) {
-        if (response && response.status === 200) {
-          var copy = response.clone();
-          caches.open(CACHE_NAME).then(function(cache) { cache.put(event.request, copy); });
-        }
-        return response;
-      });
-    })
-  );
+  event.respondWith(caches.open(CACHE_NAME).then(async function(cache) {
+    return (await cache.match(event.request)) || fetch(event.request);
+  }));
 });
